@@ -166,7 +166,7 @@
         <label class="input-label" for="target-input">Target</label>
         <input class="target-input" id="target-input" type="text" placeholder="192.168.1.0/24 or 192.168.1.1" autocomplete="off" spellcheck="false"/>
         <div class="input-footer">
-          <span class="input-hint">IPv4 address, range, or CIDR notation</span>
+          <span class="input-hint">IPv4 address, range (.10-50), or /24 and smaller</span>
           <button class="scan-btn" id="scan-btn" disabled>Initiate Scan</button>
         </div>
       </div>
@@ -361,6 +361,7 @@
           const statusText=document.getElementById('scan-status-text'),fill=document.getElementById('progress-fill');
           if(data.progress>0){fill.style.width=data.progress+'%';statusText.textContent='Nmap scanning — '+data.progress+'% complete'}
           else{statusText.textContent='Status: '+data.status+' — waiting for progress data...'}
+          if(data.error)throw new Error(data.error);
           if(data.status==='Done'){
             clearInterval(pollInterval);clearInterval(logTimer);
             setPhase('ai');
