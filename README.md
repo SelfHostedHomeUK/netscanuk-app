@@ -17,7 +17,19 @@ Built for self-hosters running Raspberry Pis, home servers, NAS boxes, and Docke
 2. **Analyses** — findings go to Claude AI, which acts as a home-network-aware security analyst and produces a structured report
 3. **Reports** — executive summary, technical breakdown, attack path analysis, prioritised remediation plan, and a downloadable bash script to fix what it found
 
-Scan time: **2–5 minutes** per host.
+Scan time: **2–5 minutes** per host, and up to 40 minutes for a whole network.
+
+This part needs an Anthropic API key.
+
+### Find devices
+
+**Find devices** looks round your whole LAN and saves what it finds as a file for the [Homelab Schematic Prompt Builder](https://github.com/SelfHostedHomeUK/homelab-schematic-prompt-builder). Your devices, IP addresses, NFS shares and the services it recognises are filled in, ready for you to add the wiring.
+
+- It doesn't use AI, and nothing it finds leaves your network.
+- Device types are best guesses, so check them.
+- A scan can't see how things are connected. Cables, WiFi, USB disks, tunnels, and which box a VM runs on are yours to add.
+- Phones and tablets that are asleep may not show up.
+- Some WiFi extenders only answer on their own WiFi, so you may need to add yours by hand.
 
 ---
 
@@ -85,11 +97,13 @@ The container runs as `node:24-alpine` with nmap installed. `network_mode: host`
 netscanuk-app/
 ├── app/
 │   ├── server.js          # Express backend — scan, analyse, remediate
+│   ├── devices.js         # Turns a LAN scan into a device list
 │   ├── Dockerfile         # node:24-alpine + nmap
 │   ├── package.json
 │   ├── .env.example
 │   └── public/
-│       └── index.html     # Frontend UI
+│       ├── index.html     # Security scan page
+│       └── devices.html   # Find devices page
 ├── compose.yaml           # Single-container stack
 └── README.md
 ```
@@ -104,7 +118,7 @@ nmap is called with:
 -sV                   # Service and version detection
 -sC                   # Default NSE scripts
 --script=...          # Additional targeted scripts (SSL, SSH, HTTP, FTP, SNMP)
---top-ports 1000      # Top 1000 ports for speed
+-sT                   # Ordinary connections, so Docker's own ports are seen
 --host-timeout 5m     # 5 minute max per host
 --open                # Only report open ports
 -oX -                 # XML output to stdout for parsing
