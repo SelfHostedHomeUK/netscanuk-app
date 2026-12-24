@@ -3,9 +3,12 @@ const express = require('express');
 const Anthropic = require('@anthropic-ai/sdk');
 const { execFile } = require('child_process');
 const { randomUUID } = require('crypto');
+const fs = require('fs');
 const net = require('net');
+const os = require('os');
 const { promisify } = require('util');
 const { parseStringPromise } = require('xml2js');
+const devices = require('./devices');
 
 const execFileAsync = promisify(execFile);
 const app = express();
@@ -50,31 +53,38 @@ function replyText(message) {
 async function runNmap(target) {
   // -sV  : service/version detection
   // -sC  : default NSE scripts (covers common misconfigs, SSL, HTTP headers etc)
-  // --top-ports 1000: the 1000 most common ports, for speed
+  // -sT  : ordinary connections, so Docker's ports show up when it scans its own machine
+  // The 1000 most common ports are nmap's default. Don't add --top-ports: a bug in
+  // some nmap versions rejects it when other options come first.
   // --script: additional targeted scripts
   // -oX -: output XML to stdout
   // Timeout: 5 minutes max per host
   const nmapArgs = [
+    '-sT',
     '-sV',
     '-sC',
     '--script=banner,http-methods,http-headers,http-title,ssl-cert,ssl-enum-ciphers,ssh-auth-methods,ftp-anon,smtp-open-relay,dns-recursion,snmp-info,http-robots.txt,http-auth-finder',
-    '--top-ports', '1000',
     '--host-timeout', '5m',
     '--open',
     '-oX', '-',
     target
   ];
+  // One device gets 6 minutes, a whole network gets 40
+  return execNmap(nmapArgs, net.isIPv4(target) ? 6 : 40);
+}
 
+async function execNmap(nmapArgs, minutes) {
   // execFile runs nmap directly with no shell, so the target can never be read as a command
   try {
     const { stdout } = await execFileAsync('nmap', nmapArgs, {
-      timeout: 360000, // 6 min hard timeout
+      timeout: minutes * 60000,
       maxBuffer: 50 * 1024 * 1024
     });
     return stdout;
   } catch (err) {
-    if (err.killed) throw new Error('The scan took longer than 6 minutes and was stopped. Try a single address or a smaller range.');
-    throw new Error('nmap could not complete the scan. Check the container logs.', { cause: err });
+    if (err.killed) throw new Error('The scan took longer than ' + minutes + ' minutes and was stopped. Try a single address or a smaller range.');
+    const reason = String(err.stderr || '').split('\n').find(l => l.trim() && !/^(QUITTING|Starting Nmap|WARNING)/i.test(l));
+    throw new Error('nmap could not complete the scan' + (reason ? ': ' + reason.trim() : '. Check the container logs.'), { cause: err });
   }
 }
 
@@ -161,6 +171,9 @@ app.get('/privacy', (req, res) => res.sendFile('privacy.html', { root: 'public' 
 // Start scan
 app.post('/api/scan/start', async (req, res) => {
   const target = cleanTarget(req.body?.target);
+  if (!process.env.ANTHROPIC_API_KEY) {
+    return res.status(400).json({ error: 'The security report is written by Claude, so it needs an Anthropic API key in app/.env. Find devices works without one.' });
+  }
   if (!target) {
     return res.status(400).json({ error: 'Enter an IPv4 address (192.168.1.1), a range (192.168.1.10-50) or a network of /24 or smaller (192.168.1.0/24).' });
   }
@@ -200,6 +213,60 @@ app.post('/api/scan/start', async (req, res) => {
   })();
 
   res.json({ taskId, reportId, message: 'Scan started.' });
+});
+
+// ── Find devices ──────────────────────────────────────────────────────────────
+// A quick look round the network, saved as a file for the Homelab Schematic
+// Prompt Builder. Nothing from this scan is sent to Claude.
+function thisNetwork() {
+  const own = {};
+  let gateway = '', iface = '';
+  try {
+    // The default route: destination 00000000, gateway as little-endian hex
+    const route = fs.readFileSync('/proc/net/route', 'utf8').split('\n').map(l => l.split('\t')).find(c => c[1] === '00000000');
+    if (route) {
+      iface = route[0];
+      gateway = route[2].match(/../g).reverse().map(h => parseInt(h, 16)).join('.');
+    }
+  } catch { /* not Linux, or not readable */ }
+  for (const list of Object.values(os.networkInterfaces()))
+    for (const a of list) if (a.family === 'IPv4') own[a.address] = a.mac.toUpperCase();
+  const mine = os.networkInterfaces()[iface]?.find(a => a.family === 'IPv4');
+  return { gateway, own, suggested: mine ? mine.address.replace(/\d+$/, '0/24') : '' };
+}
+
+app.get('/devices', (req, res) => res.sendFile('devices.html', { root: 'public' }));
+app.get('/api/network', (req, res) => res.json({ suggested: thisNetwork().suggested }));
+
+let deviceScan = null;
+app.post('/api/devices/start', (req, res) => {
+  const target = cleanTarget(req.body?.target);
+  if (!target) return res.status(400).json({ error: 'Enter a network of /24 or smaller (192.168.1.0/24), a range (192.168.1.10-50) or one IPv4 address.' });
+  if (scanRunning) return res.status(409).json({ error: 'A scan is already running. Wait for it to finish, then try again.' });
+  scanRunning = true;
+  const scan = deviceScan = { id: randomUUID(), target, status: 'Running', devices: [], error: null };
+  (async () => {
+    try {
+      const { gateway, own } = thisNetwork();
+      const hosts = await devices.findHosts(target, own);
+      const ips = Object.keys(hosts);
+      scan.devices = ips.length
+        ? await devices.readDevices(await execNmap(devices.nmapArgs(ips), 20), { gateway, hosts })
+        : [];
+      scan.status = 'Done';
+    } catch (err) {
+      console.error('Device scan error:', err.message, err.cause?.message || '');
+      scan.status = 'Failed';
+      scan.error = err.message;
+    } finally {
+      scanRunning = false;
+    }
+  })();
+  res.json({ id: scan.id });
+});
+app.get('/api/devices/:id', (req, res) => {
+  if (deviceScan?.id !== req.params.id) return res.status(404).json({ error: 'Scan not found. Start a new one.' });
+  res.json(deviceScan);
 });
 
 // Poll status

@@ -1,6 +1,6 @@
 {
   "name": "netscan",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Home LAN vulnerability scanner with AI analysis",
   "main": "server.js",
   "scripts": {
