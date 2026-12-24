@@ -75,7 +75,7 @@ Open `http://localhost:3004`, enter a target IP on your LAN, and start a scan.
 | **Claude AI** | Security analysis and report generation |
 | **Docker** | Single container deployment |
 
-The container runs as `node:18-alpine` with nmap installed. `network_mode: host` gives nmap direct access to the physical LAN — required for accurate scanning.
+The container runs as `node:24-alpine` with nmap installed. `network_mode: host` gives nmap direct access to the physical LAN — required for accurate scanning.
 
 ---
 
@@ -85,7 +85,7 @@ The container runs as `node:18-alpine` with nmap installed. `network_mode: host`
 netscanuk-app/
 ├── app/
 │   ├── server.js          # Express backend — scan, analyse, remediate
-│   ├── Dockerfile         # node:18-alpine + nmap
+│   ├── Dockerfile         # node:24-alpine + nmap
 │   ├── package.json
 │   ├── .env.example
 │   └── public/
@@ -111,6 +111,21 @@ nmap is called with:
 ```
 
 The XML output is parsed into a structured findings array and sent to Claude with a prompt focused on home network context.
+
+---
+
+## Security
+
+- **There is no login.** Anyone on your network who can reach port 3004 can start a scan and use your Anthropic API credit. Keep it on your LAN, never expose it to the internet, and stop the container when you're not using it.
+- **Targets are checked.** Only an IPv4 address, a range such as `192.168.1.10-50`, or a network of /24 or smaller is accepted.
+- **Read the remediation script before you run it.** It is written by an AI from the scan results, and those include text sent back by the devices themselves.
+
+**If you installed Netscan before version 2.1.0, update it.** Earlier versions passed the target to a system shell unchecked, so anyone who could reach the page could run commands inside the container.
+
+```bash
+git pull
+docker compose up -d --build
+```
 
 ---
 
