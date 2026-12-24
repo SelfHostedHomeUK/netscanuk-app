@@ -1,16 +1,18 @@
 require('dotenv').config();
 const express = require('express');
 const Anthropic = require('@anthropic-ai/sdk');
-const { exec } = require('child_process');
+const { execFile } = require('child_process');
+const { randomUUID } = require('crypto');
+const net = require('net');
 const { promisify } = require('util');
 const { parseStringPromise } = require('xml2js');
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 const app = express();
 const PORT = process.env.PORT || 3004;
 
 const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
-const MODEL = process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-20250514';
+const MODEL = process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-6';
 
 app.use(express.json());
 app.use(express.static('public'));
@@ -18,17 +20,37 @@ app.use(express.static('public'));
 // In-memory scan store — taskId -> scan state
 const scans = {};
 
-// Generate a simple unique ID
-function uid() {
-  return Math.random().toString(36).slice(2) + Date.now().toString(36);
+// Only one scan runs at a time
+let scanRunning = false;
+
+// ── Check the target ──────────────────────────────────────────────────────────
+// Accepts one IPv4 address, a range on the last number (192.168.1.10-50),
+// or a network of /24 or smaller. Returns the target, or null if it is anything else.
+function cleanTarget(input) {
+  if (typeof input !== 'string') return null;
+  const target = input.trim();
+
+  if (net.isIPv4(target)) return target;
+
+  const cidr = /^([\d.]+)\/(\d{1,2})$/.exec(target);
+  if (cidr && net.isIPv4(cidr[1]) && +cidr[2] >= 24 && +cidr[2] <= 32) return target;
+
+  const range = /^([\d.]+\.(\d{1,3}))-(\d{1,3})$/.exec(target);
+  if (range && net.isIPv4(range[1]) && +range[3] <= 255 && +range[3] >= +range[2]) return target;
+
+  return null;
+}
+
+// The reply can hold more than one block, so pick out the text
+function replyText(message) {
+  return message.content.filter(b => b.type === 'text').map(b => b.text).join('');
 }
 
 // ── Run nmap scan ─────────────────────────────────────────────────────────────
 async function runNmap(target) {
   // -sV  : service/version detection
   // -sC  : default NSE scripts (covers common misconfigs, SSL, HTTP headers etc)
-  // -O   : OS detection
-  // -p-  : all 65535 ports — use top 1000 for speed: remove -p- and add --top-ports 1000
+  // --top-ports 1000: the 1000 most common ports, for speed
   // --script: additional targeted scripts
   // -oX -: output XML to stdout
   // Timeout: 5 minutes max per host
@@ -41,11 +63,19 @@ async function runNmap(target) {
     '--open',
     '-oX', '-',
     target
-  ].join(' ');
+  ];
 
-  const cmd = `nmap ${nmapArgs}`;
-  const { stdout } = await execAsync(cmd, { timeout: 360000 }); // 6 min hard timeout
-  return stdout;
+  // execFile runs nmap directly with no shell, so the target can never be read as a command
+  try {
+    const { stdout } = await execFileAsync('nmap', nmapArgs, {
+      timeout: 360000, // 6 min hard timeout
+      maxBuffer: 50 * 1024 * 1024
+    });
+    return stdout;
+  } catch (err) {
+    if (err.killed) throw new Error('The scan took longer than 6 minutes and was stopped. Try a single address or a smaller range.');
+    throw new Error('nmap could not complete the scan. Check the container logs.', { cause: err });
+  }
 }
 
 // ── Parse nmap XML into findings ──────────────────────────────────────────────
@@ -130,11 +160,15 @@ app.get('/privacy', (req, res) => res.sendFile('privacy.html', { root: 'public' 
 
 // Start scan
 app.post('/api/scan/start', async (req, res) => {
-  const { target } = req.body;
-  if (!target) return res.status(400).json({ error: 'Target IP or range required.' });
+  const target = cleanTarget(req.body?.target);
+  if (!target) {
+    return res.status(400).json({ error: 'Enter an IPv4 address (192.168.1.1), a range (192.168.1.10-50) or a network of /24 or smaller (192.168.1.0/24).' });
+  }
+  if (scanRunning) return res.status(409).json({ error: 'A scan is already running. Wait for it to finish, then try again.' });
+  scanRunning = true;
 
-  const taskId = uid();
-  const reportId = uid();
+  const taskId = randomUUID();
+  const reportId = randomUUID();
 
   scans[taskId] = {
     status: 'Running',
@@ -157,9 +191,11 @@ app.post('/api/scan/start', async (req, res) => {
       scans[taskId].progress = 100;
       scans[taskId].status = 'Done';
     } catch (err) {
-      console.error('Scan error:', err.message);
+      console.error('Scan error:', err.message, err.cause?.message || '');
       scans[taskId].status = 'Failed';
       scans[taskId].error = err.message;
+    } finally {
+      scanRunning = false;
     }
   })();
 
@@ -170,7 +206,7 @@ app.post('/api/scan/start', async (req, res) => {
 app.get('/api/status/:taskId', (req, res) => {
   const scan = scans[req.params.taskId];
   if (!scan) return res.status(404).json({ error: 'Scan not found.' });
-  res.json({ status: scan.status, progress: scan.progress });
+  res.json({ status: scan.status, progress: scan.progress, error: scan.error });
 });
 
 // Analyse results
@@ -199,7 +235,7 @@ app.post('/api/analyse', async (req, res) => {
   try {
     const message = await client.messages.create({
       model: MODEL,
-      max_tokens: 8192,
+      max_tokens: 16000,
       messages: [{
         role: 'user',
         content: `You are a senior home network security analyst. You have received nmap scan results for a home/self-hosted network.
@@ -231,7 +267,7 @@ ${JSON.stringify(findings, null, 2)}`
       }]
     });
 
-    const text = message.content[0].text;
+    const text = replyText(message);
     let parsed;
     try {
       const clean = text.replace(/```json|```/g, '').trim();
@@ -272,7 +308,7 @@ app.post('/api/remediation', async (req, res) => {
   try {
     const message = await client.messages.create({
       model: MODEL,
-      max_tokens: 4096,
+      max_tokens: 16000,
       messages: [{
         role: 'user',
         content: `You are a senior Linux security engineer working with home network/self-hosted setups.
@@ -296,7 +332,7 @@ ${JSON.stringify(findings, null, 2)}`
       }]
     });
 
-    const script = message.content[0].text.replace(/```bash|```/g, '').trim();
+    const script = replyText(message).replace(/```bash|```/g, '').trim();
     res.json({ script });
 
   } catch (err) {
