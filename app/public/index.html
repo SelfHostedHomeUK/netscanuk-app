@@ -172,7 +172,11 @@
       </div>
       <div class="timing-notice">
         <span class="timing-icon">⏱</span>
-        <span class="timing-text"><strong>A thorough scan takes 2–5 minutes.</strong> nmap scans your network quickly and thoroughly using industry-standard scripts. Start a scan, close this tab if you like, and come back when you're ready. Your scan will still be running.</span>
+        <span class="timing-text"><strong>One device takes 2–5 minutes, a whole network much longer.</strong> nmap scans your network quickly and thoroughly using industry-standard scripts. Start a scan, close this tab if you like, and come back when you're ready. Your scan will still be running.</span>
+      </div>
+      <div class="timing-notice">
+        <span class="timing-icon">⌗</span>
+        <span class="timing-text"><strong>Drawing your network?</strong> <a href="/devices" style="color:var(--teal)">Find devices</a> looks round your LAN and saves a file for the Homelab Schematic Prompt Builder. It doesn't use AI.</span>
       </div>
       <div class="warning-box">
         <span class="warning-icon">⚠</span>
@@ -200,7 +204,7 @@
         <div class="progress-bar-fill" id="progress-fill"></div>
       </div>
       <p class="scanning-status" id="scan-status-text">Initialising scanner...</p>
-      <p class="scanning-hint" id="scanning-hint"><strong>This scan typically takes 2–5 minutes.</strong><br>You can safely close this tab and return later — your scan will still be running.</p>
+      <p class="scanning-hint" id="scanning-hint"><strong>One device takes 2–5 minutes, a whole network up to 40.</strong><br>You can safely close this tab and return later — your scan will still be running.</p>
       <div class="scanning-log" id="scan-log">
         <div class="log-line">[ SYS ] Initialising nmap scanner...</div>
       </div>
@@ -269,7 +273,7 @@
         ps.className='phase active';pa.className='phase';pd.className='phase';
         sweep.classList.remove('paused');dot.classList.remove('pulsing');fill.classList.remove('ai-phase');
         title.textContent='Scanning Network';
-        hint.innerHTML='<strong>This scan typically takes 2–5 minutes.</strong><br>You can safely close this tab and return later — your scan will still be running.';
+        hint.innerHTML='<strong>One device takes 2–5 minutes, a whole network up to 40.</strong><br>You can safely close this tab and return later — your scan will still be running.';
       } else if(phase==='ai'){
         ps.className='phase done';pa.className='phase active';pd.className='phase';
         sweep.classList.add('paused');dot.classList.add('pulsing');fill.classList.add('ai-phase');
