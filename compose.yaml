@@ -4,9 +4,7 @@ services:
   netscan:
     build: ./app
     container_name: netscan
-    restart: always
-    ports:
-      - "0.0.0.0:3004:3004"
+    # No restart line on purpose: there is no login, so it only runs when you start it
     env_file:
       - ./app/.env
     cap_add:
